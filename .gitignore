@@ -17,6 +17,7 @@ __pycache__/
 .cache/
 hf_cache/
 uv_cache/
+unsloth_compiled_cache/
 
 # OS / エディタ
 .DS_Store
