@@ -1,0 +1,26 @@
+# 秘密情報
+.env
+*.pem
+*.key
+!.env.example
+
+# 学習成果物
+outputs/
+*.safetensors
+*.bin
+*.gguf
+
+# キャッシュ
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.cache/
+hf_cache/
+uv_cache/
+
+# OS / エディタ
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+.claude/settings.local.json
