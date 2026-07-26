@@ -20,8 +20,9 @@
 | T-03 ベースイメージ digest 取得 | ✅ 完了 |
 | T-04 探索・依存確定 | ✅ 完了（学習は実行中） |
 | T-05 entrypoint.sh | ⛔ **不要と判明**（ベースイメージが提供） |
-| T-06 Dockerfile | ⏳ 設計確定、未作成 |
-| T-07〜T-11 | 未着手 |
+| T-06 Dockerfile | ✅ 完了 → [`docker/Dockerfile`](../docker/Dockerfile) |
+| T-07 ビルドと push | ✅ 完了 → `kanedayutaro/day7-grpo:v1`（ローカル検証済み） |
+| T-08〜T-11 | 未着手 |
 
 ---
 
@@ -462,6 +463,9 @@ sshd が必要な理由付けとして名前が出るのみ）。以下を追加
 
 - `~/.ssh/config` のホスト定義を `runpodctl ssh info` から**自動生成するスクリプト**
   （8-2 のとおりポートはコンテナ再起動で変わるため、固定記述は不可）
+- `/workspace/repo` を [GitHub リポジトリ](https://github.com/chelsea-crown/llm_basic_runpod)の
+  clone にする。ローカル2台と pod の3者を `git pull` / `git push` で同期する
+  （`runpodctl send` / `scp` の手作業をやめる）。push 認証は `setup_runpod.md` 付録F
 - VS Code Remote-SSH で接続 → `/workspace/repo` を開く
 - カーネルに `/opt/venv/bin/python` を選択（Jupyter 一式はイメージに導入済みのため追加作業は不要）
 - ノートブックのインストールセル（セル2・3）を無効化する
@@ -471,45 +475,161 @@ sshd が必要な理由付けとして名前が出るのみ）。以下を追加
 
 ## 12. 次にやること
 
-### T-06 / T-07: Dockerfile の作成とビルド
+### T-06: Dockerfile ✅ 作成済み → [`docker/Dockerfile`](../docker/Dockerfile)
 
-必要な情報は揃っている。
+確定値:
 
-```dockerfile
-FROM unsloth/unsloth@sha256:f21629b9ae4ed11231768edfaed0f40d41d85d6ea9a71e8096a3d96ea0311772
+| 項目 | 値 |
+|---|---|
+| ベースイメージ | `unsloth/unsloth@sha256:f21629b9…` |
+| Docker Hub | **`kanedayutaro/day7-grpo:v1`**（public） |
+| Claude Code | **2.1.220** |
 
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl ca-certificates ripgrep \
-    && rm -rf /var/lib/apt/lists/*
+中身は [`docker/Dockerfile`](../docker/Dockerfile) を参照。**ここには再掲しない**
+（実ファイルと下書きが二重管理になり、片方だけ直して食い違ったため）。
 
-# MeCab: 辞書を指す mecabrc を配置（実行時は sudo が使えないため build 時に）
-RUN printf 'dicdir = /opt/venv/lib/python3.12/site-packages/unidic_lite/dicdir\n' \
-      > /usr/local/etc/mecabrc
+`docker buildx build --check` は警告ゼロで通り、digest もレジストリで解決できることを確認済み。
 
-# SSH セッションは ENV を継承しないため profile.d で補う
-RUN printf '%s\n' \
-      'export VIRTUAL_ENV=/opt/venv' \
-      'export PATH=/opt/venv/bin:$HOME/.local/bin:$PATH' \
-      'export UV_LINK_MODE=copy' \
-      'cd /workspace/repo 2>/dev/null || true' \
-      > /etc/profile.d/10-day7.sh \
-    && chmod +x /etc/profile.d/10-day7.sh
+### 検討の結果、下書きから変えた点
 
-USER unsloth
-ENV VIRTUAL_ENV=/opt/venv
-RUN uv pip install --no-cache unidic-lite
-RUN curl -fsSL https://claude.ai/install.sh | bash -s <CLAUDE_VERSION>
-ENV PATH="/home/unsloth/.local/bin:${PATH}"
+**1. symlink はビルド時に張る（ログイン時スクリプトではない）**
 
-# ENTRYPOINT はベースイメージのものをそのまま使う
+symlink は「別のパスを指す文字列」にすぎず、**ターゲットが存在しなくても張れる**。
+したがってビルド時に張っておけば、実行時に `/workspace` がマウントされた時点で解決する。
+毎回張り直す必要はない。
+
+| 実体（Network Volume） | symlink（Container Disk） | 備考 |
+|---|---|---|
+| `/workspace/.claude` | `/home/unsloth/.claude` | ディレクトリ。実体を実行時に `mkdir` する必要あり |
+| `/workspace/.claude.json` | `/home/unsloth/.claude.json` | ファイル。書き込み時に実体が自動生成される |
+
+⚠️ **実行ユーザーは `unsloth` なので `/root/` ではなく `/home/unsloth/`。**
+計画書（`make_environment.md` T-05 / T-09）には `/root/.claude` と書いてあるが、これは
+SSH を `root@` と想定していた頃の記述で、5-2 の訂正が反映されていない。
+
+⚠️ **symlink は Claude Code のインストール**より後**に張る。** 先に張るとインストーラが
+`~/.claude` を作れずに失敗する（壊れた symlink への `mkdir` は `EEXIST` になる）。
+このため Dockerfile は `root → unsloth → root → unsloth` とユーザーを往復している。
+
+**2. `.gitconfig` は symlink ではなく環境変数で解決**
+
+git は `GIT_CONFIG_GLOBAL` で設定ファイルの場所を指定できる（git 2.32以降）。
+`/etc/profile.d/10-day7.sh` に1行足すだけで済み、symlink より壊れにくい。
+
+```bash
+export GIT_CONFIG_GLOBAL=/workspace/.gitconfig
 ```
 
-未決定事項:
-- **Docker Hub のユーザー名**（イメージ名 `<user>/day7-grpo:v1` の組み立てに必要）
-- Claude Code のバージョン（`claude --version` で確認して固定する）
-- Claude Code の設定・認証を `/workspace` へ逃がす方法
-  （ENTRYPOINT を置き換えられないため `/etc/profile.d` かログイン時スクリプトで symlink を張る）
+**3. `/etc/bash.bashrc` からも profile.d を読ませる**
+
+`profile.d` は**ログインシェルしか読まない**。VS Code のターミナルなど非ログインの対話シェルでも
+効くように、`/etc/bash.bashrc` から source する行を足した。
+
+**4. `UV_CACHE_DIR` を profile.d に追加**
+
+下書きには `UV_LINK_MODE=copy` だけがあり、それが必要になる前提の `UV_CACHE_DIR` が
+抜けていた（`UV_LINK_MODE=copy` は「キャッシュを volume に置くから」必要な設定）。
+
+**5. `ENV HOME=/home/unsloth` を明示**
+
+Docker は `USER` を切り替えても `HOME` を必ず設定するとは限らない。Claude Code の
+インストーラは `~/.local/bin` に置くため、`HOME` が違うと入る場所がずれる。
+
+**6. `mkdir -p /usr/local/etc` を追加**
+
+ディレクトリが存在する保証がないため、`>` でのリダイレクトが失敗しうる。
+
+### T-07: ビルドと push ✅ 完了（2026-07-26）
+
+```
+kanedayutaro/day7-grpo:v1
+  index digest  sha256:e09130d526159b7d099b66e23388cf7ab3a5ee4b0a90105fd27e473e9da826a7
+  linux/amd64   sha256:297b9ca4f7de4f043f4ef57eca24b932cab5bf291b6065c4a702e0c8bd21212e
+  ローカル実サイズ 43.6 GB（展開後）／ 転送は圧縮で約 14 GB
+```
+
+#### ⚠️ ビルドで詰まった点 — `/home/unsloth` に書き込めない
+
+Claude Code のインストールがここで失敗した。
+
+```
+✘ Installation failed
+EACCES: permission denied, mkdir '/home/unsloth/.local/state'
+```
+
+**ベースイメージの `/home/unsloth` 配下が、unsloth ユーザー自身から書き込めない状態になっている。**
+`PATH` には `/home/unsloth/.local/bin` が入っているのに、そこへ書けないというちぐはぐな状態。
+ベースイメージ側の作り込み漏れと思われる。
+
+対処は root 側で所有権を直す1ステップ。`USER unsloth` に切り替える**前**に置く。
+
+```dockerfile
+RUN mkdir -p /home/unsloth/.local/bin /home/unsloth/.local/state \
+             /home/unsloth/.local/share /home/unsloth/.cache \
+    && chown -R unsloth:unsloth /home/unsloth
+```
+
+なお `bash -s 2.1.220` というバージョン指定の書式自体は正しかった（インストーラは正常に起動し、
+ダウンロードも通って書き込み段階で落ちていた）。`ENV HOME=/home/unsloth` の明示も効いていた。
+これが無ければ `/root/.local/state` を作りに行って別の形で壊れていた。
+
+#### 所要時間の実測
+
+| 工程 | 時間 |
+|---|---|
+| ベースイメージ pull（13.03GB のレイヤー1枚を含む） | **1012秒**（約17分、平均 15.4 MB/s） |
+| 自作レイヤー（apt / mecabrc / profile.d / chown / unidic-lite / Claude Code） | 合計 **約70秒** |
+| exporting layers | 24秒 |
+| **push** | **1002秒**（約17分） |
+
+> **push は速くならなかった。** buildkit はクロスリポジトリ・マウント用のトークン
+> （`kanedayutaro/day7-grpo:pull,push unsloth/unsloth:pull`）を取得しているが、
+> 実際には全レイヤーをアップロードしている。`:v2` を出すときはベース分が
+> 既に自分のリポジトリにあるため、そこで初めて差分だけになるはず。
+
+#### ローカルでの検証結果（RunPod に上げる前に実施）
+
+`docker run` で確認。**GPU 不要の項目はすべてローカルで潰せる**ので、Pod 課金を使わずに済む。
+
+| 検証項目 | 結果 |
+|---|---|
+| 実行ユーザー | ✅ `uid=1001(unsloth)` / `HOME=/home/unsloth` |
+| `claude --version` | ✅ `2.1.220 (Claude Code)` |
+| `which python` | ✅ `/opt/venv/bin/python`（システム側ではない） |
+| `git` / `uv` / `rg` | ✅ すべて解決 |
+| `/usr/local/etc/mecabrc` | ✅ `dicdir = .../unidic_lite/dicdir` |
+| `unidic_lite.DICDIR` | ✅ 一致 |
+| **`score_tanka()` 自己テスト** | ✅ **5.0**（期待値どおり） |
+| ログインシェルの環境変数 | ✅ `VIRTUAL_ENV` / `UV_CACHE_DIR` / `UV_LINK_MODE` / `GIT_CONFIG_GLOBAL` すべて反映 |
+| `git config --global` の書き込み先 | ✅ `/workspace/.gitconfig` に落ちる |
+| `.claude` / `.claude.json` の symlink | ✅ `/workspace/` を指す |
+| torch / transformers / trl | ✅ 2.10.0+cu128 / 4.57.6 / 0.23.1 |
+
+**`MECABRC` を実行時に設定する必要が無くなった。** イメージに焼いた `/usr/local/etc/mecabrc`
+だけで `MeCab.Tagger()` が解決する。`day7_grpo.py` の `_ensure_mecabrc()` は
+`/usr/local/etc/mecabrc` の存在を見て早期 return するので、そのままで整合する。
+
+> 検証中に `parseToNode` で Segmentation fault を出したが、これは検証スクリプト側のバグ。
+> `MeCab.Tagger().parseToNode(...)` と一時オブジェクトで呼ぶと Tagger が GC され、
+> ノードが解放済みメモリを指す。`day7_grpo.py` はモジュールレベルで
+> `mecab = MeCab.Tagger()` を保持しているため該当しない。
+
+#### イメージの `/workspace` は空ではない
+
+```
+LICENSE.AGPL-3.0  NOTICE.md  studio/  unsloth-notebooks/  unsloth-scripts/  .cache/
+```
+
+ベースイメージがこれらを `/workspace` に置いている。**Network Volume をマウントすると
+すべて隠れる**（shadowing）ので、Pod 上では見えなくなる。実害は無いが、
+「イメージにあったはずのサンプルが見当たらない」と混乱しないよう記録しておく。
+
+### 残る未決定事項
+
+- **Pod から git push する際の認証方式**（PAT か deploy key か）。手順は
+  [`setup_runpod.md` 付録F](./setup_runpod.md) に両案を記載した。deploy key のほうが権限が
+  リポジトリ単位に限定されるため推奨。**イメージとは無関係な実行時の設定**なので、
+  ビルドの前提にはならない
 
 ### その後
 

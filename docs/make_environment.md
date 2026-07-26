@@ -27,6 +27,7 @@
 | レジストリ | Docker Hub の **public** リポジトリ | public はストレージ無制限・転送無料。GHCR 無料枠は 500MB しかなく 10GB のイメージを置けない |
 | バージョン固定 | ベースは **digest 固定**、自作イメージは `:v1` `:v2`（`:latest` 禁止） | 「pod を作り直したら環境が変わっていた」を防ぐ唯一の手段 |
 | 永続化 | コード・HFキャッシュ・成果物・Claude Code 認証は **Network Volume `/workspace`** | pod は使い捨て。状態は全て volume に集約する。Network Volume は3種のストレージ中で**最も永続的かつ最も安価**（下表） |
+| コード同期 | `/workspace/repo` を [GitHub リポジトリ](https://github.com/chelsea-crown/llm_basic_runpod)の **clone** にする | 2台のPCと pod の3者を同じ手段で同期できる。`runpodctl send` / `scp` の手作業と違い、どれが最新か迷わない。push には認証が必要（`setup_runpod.md` 付録F） |
 | venv | ⚠️ **ベースイメージ既存の `/opt/venv` にそのまま積む**（新規に venv を作らない・`--system` も使わない） | `unsloth/unsloth` は torch 一式を `/opt/venv`（Python 3.12）に持ち、`VIRTUAL_ENV=/opt/venv` と PATH を設定している。ここに追加すれば二重持ちを避けられる。**`--system` を付けると `/usr/bin/python3` 側に入ってしまい、torch が見えず動かない** |
 | 実行ユーザー | **`unsloth`（uid 1001、sudo 所属）**。root ではない | イメージが `USER unsloth:runtimeusers` を指定している。SSH も `unsloth@` で接続する |
 | SSH | イメージ内で **sshd を起動**し `PUBLIC_KEY` を `authorized_keys` に展開 | RunPod のカスタムイメージで実 SSH（VS Code Remote / scp）を使うための必須要件 |
@@ -38,19 +39,24 @@
 [PC-A] ──┐
          ├── SSH (公開鍵は RunPod アカウントに両方登録) ──> [RunPod Pod]
 [PC-B] ──┘                                                    │
-                                                              │ image: <dockerhub-user>/day7-grpo:v1
+                                                              │ image: kanedayutaro/day7-grpo:v1
                                                               │        └─ FROM unsloth/unsloth@sha256:...
                                                               │
                                                     Network Volume /workspace
-                                                    ├── repo/          コード（Day7）
-                                                    ├── hf_cache/      HF_HOME
-                                                    ├── uv_cache/      UV_CACHE_DIR
-                                                    ├── outputs/       LoRA チェックポイント
-                                                    ├── .claude/       Claude Code 設定
-                                                    └── .claude.json   Claude Code 認証セッション
+                                                    ├── repo/               コード（GitHub の clone）
+                                                    ├── .cache/huggingface/ HF_HOME（イメージが設定）
+                                                    ├── uv_cache/           UV_CACHE_DIR
+                                                    ├── outputs/            LoRA チェックポイント
+                                                    ├── .claude/            Claude Code 設定
+                                                    ├── .claude.json        Claude Code 認証セッション
+                                                    ├── .gitconfig          git 設定
+                                                    └── .git-credentials    git 認証（PAT 方式の場合）
 ```
 
-ローカルPCには**何もインストールしない**（SSH クライアントのみ）。したがって PC 間の環境差は原理的に発生しない。
+`repo/` は <https://github.com/chelsea-crown/llm_basic_runpod> の clone。
+**PC-A / PC-B / pod の3者が同じリポジトリを介して同期する**（`git pull` / `git push`）。
+
+ローカルPCには**何もインストールしない**（SSH クライアントと git のみ）。したがって PC 間の環境差は原理的に発生しない。
 
 ### RunPod ストレージ3種の使い分け
 
@@ -63,7 +69,7 @@
 **この表が本構成の根拠**である。Container Disk は pod を stop しただけで消えるため、
 
 - 実行時に `pip install` する運用は、stop のたびに再インストールが必要になる → **イメージに焼く**
-- `/root/.claude` をそのまま置くと認証が毎回消える → **volume へ symlink**（T-05）
+- `~/.claude`（= `/home/unsloth/.claude`）をそのまま置くと認証が毎回消える → **volume へ symlink**（T-06）
 
 という設計が導かれる。またコスト面でも Network Volume が最安（停止中で Volume Disk の 1/3）であり、選択に迷う要素はない。
 
@@ -77,7 +83,7 @@
 | T-02 | Network Volume 作成とディレクトリ設計 | T-01 | 15分 |
 | T-03 | ベースイメージの digest 取得 | — | 5分 |
 | T-04 | **探索 pod で Day7 を通し、依存を確定する** | T-01,T-02,T-03 | 1〜2時間 |
-| T-05 | `entrypoint.sh` 作成 | T-04 | 30分 |
+| ~~T-05~~ | ~~`entrypoint.sh` 作成~~ ⛔ **破棄**（ベースイメージが提供） | — | — |
 | T-06 | `Dockerfile` 作成 | T-04, T-05 | 30分 |
 | T-07 | ローカルビルドと Docker Hub への push | T-06 | 30分 |
 | T-08 | RunPod カスタムテンプレート作成と2台からの SSH 疎通確認 | T-07 | 30分 |
@@ -155,7 +161,7 @@
    | 用途 | 実サイズ |
    |---|---|
    | `repo/`（ノートブック + スクリプト） | < 10 MB |
-   | `hf_cache/`（`unsloth/gemma-3-1b-it` bf16） | 約 2 GB |
+   | `.cache/huggingface/`（`unsloth/gemma-3-1b-it` bf16） | 約 2 GB |
    | `uv_cache/` | 数百 MB（依存はイメージに焼くためほぼ使わない） |
    | `outputs/`（LoRA rank 8 のアダプタ） | 1チェックポイント数十 MB |
    | `.claude/` | < 10 MB |
@@ -168,13 +174,18 @@
 3. 以下のレイアウトを作る（T-04 の pod 内で実施）
    ```
    /workspace/
-   ├── repo/          # Day7 のコード
-   ├── hf_cache/      # HF_HOME
-   ├── uv_cache/      # UV_CACHE_DIR
-   ├── outputs/       # 学習成果物
-   ├── .claude/       # Claude Code 設定
-   └── .claude.json   # Claude Code 認証
+   ├── repo/               # GitHub リポジトリの clone（git clone で作る）
+   ├── .cache/huggingface/ # HF_HOME — イメージが設定済み。自分で作らなくてよい
+   ├── uv_cache/           # UV_CACHE_DIR
+   ├── outputs/            # 学習成果物（.gitignore で git 管理外）
+   ├── .claude/            # Claude Code 設定
+   ├── .claude.json        # Claude Code 認証
+   ├── .gitconfig          # git 設定（Container Disk に置くと消えるため）
+   └── .git-credentials    # git 認証（PAT 方式の場合）
    ```
+
+   `repo/` だけは `mkdir` ではなく `git clone` で作る。`outputs/` を `repo/` の外に置いているのは、
+   学習成果物を git 管理から確実に外すため（`.gitignore` にも `outputs/` を記載済み）。
 
 **完了条件**
 
@@ -231,16 +242,14 @@ docker buildx imagetools inspect unsloth/unsloth:latest
    **`template create --docker-start-cmd`（カンマ区切りの配列形式）を使うこと。**
    実際のコマンドは `setup_runpod.md` の付録 E-4 を参照。
 
-2. Day7 のファイルを pod に送る（この段階では SSH がまだ無いので `runpodctl` を使う。全 pod にプリインストール済み）
+2. Day7 のファイルを pod に置く。**GitHub リポジトリから `git clone` する**
    ```bash
-   # ローカルPC側（runpodctl の Windows バイナリが必要）
-   runpodctl send Matsuo_Lab_LLMbasic_Day7_演習.ipynb
-   #   → 8338-galileo-collect-fidel のようなワンタイムコードが表示される
-
-   # pod の Web ターミナル側
-   mkdir -p /workspace/repo && cd /workspace/repo
-   runpodctl receive 8338-galileo-collect-fidel
+   git clone https://github.com/chelsea-crown/llm_basic_runpod.git /workspace/repo
+   cd /workspace/repo
    ```
+   public リポジトリなので clone に認証は不要。push する場合のみ認証が要る（`setup_runpod.md` 付録F）。
+
+   > 単発のファイル転送だけなら `runpodctl send` / `receive` も使える（全 pod にプリインストール済み、SSH 不要）。
 
 3. 既存バージョンを確認
    ```bash
@@ -259,7 +268,7 @@ docker buildx imagetools inspect unsloth/unsloth:latest
 5. 不足分をインストール
    ```bash
    export UV_CACHE_DIR=/workspace/uv_cache
-   export HF_HOME=/workspace/hf_cache
+   # HF_HOME はイメージが /workspace/.cache/huggingface に設定済みなので触らない
 
    uv pip install --system mecab-python3 unidic-lite
    # ↓ 手順4で不一致だった場合のみ
@@ -300,7 +309,17 @@ docker buildx imagetools inspect unsloth/unsloth:latest
 
 ---
 
-### T-05 — `entrypoint.sh` 作成
+### T-05 — `entrypoint.sh` 作成 ⛔ **破棄**
+
+> **T-04 の実測により不要と判明した。以下は記録として残すだけで、実施しない。**
+>
+> ベースイメージが `ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]` を持ち、**sshd の起動と
+> `PUBLIC_KEY` の `authorized_keys` への展開を既に行っている**。自前の entrypoint は不要。
+>
+> また以下の雛形は `/root/` を前提にしているが、**実行ユーザーは `unsloth`（uid 1001）**なので
+> 正しくは `/home/unsloth/`。`HF_HOME` と `UNSLOTH_VLLM_STANDBY` もイメージが設定済み。
+>
+> 必要な処理（`profile.d` と symlink）は T-06 の Dockerfile に取り込んである。
 
 **作業**: `docker/entrypoint.sh` を作成する。
 
@@ -358,70 +377,60 @@ exec sleep infinity
 
 ---
 
-### T-06 — `Dockerfile` 作成
+### T-06 — `Dockerfile` 作成 ✅ 完了
 
-**作業**: `docker/Dockerfile` を作成する。`<DIGEST>` は T-03、インストール行は T-04 の結果で埋める。
+**成果物**: [`docker/Dockerfile`](../docker/Dockerfile)
+
+**このドキュメントに Dockerfile を再掲しない。** 実ファイルと下書きが二重管理になり、
+片方だけ直して食い違う（実際に一度そうなった）。設計の根拠だけをここに残す。
 
 **T-04 の実測で判明した事実により、当初想定より大幅に簡素になった。**
 
 ベースイメージ `unsloth/unsloth` は次を既に備えている:
 
 - `ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]` が **sshd を起動し `PUBLIC_KEY` を展開する**
-  → 自前の sshd 導入・entrypoint 作成は**不要**（T-05 は事実上不要）
+  → 自前の sshd 導入・entrypoint 作成は**不要**（T-05 は破棄）
 - `UNSLOTH_VLLM_STANDBY=1` と `HF_HOME=/workspace/.cache/huggingface` を `ENV` で設定済み
-- tmux 設定 (`~/.tmux.conf`)、Node.js、Bun を同梱
-- `mecab-python3` は導入済み（**`unidic-lite` のみ不足**）
+- tmux 設定 (`~/.tmux.conf`)、Node.js、Bun、Jupyter 一式を同梱
+- MeCab 本体は導入済み（`mecab` 0.996.13。**`unidic-lite` と `mecabrc` のみ不足**）
 
-したがって自作イメージが足すのは **`unidic-lite`・Claude Code・SSH セッション用の PATH 設定**の3つだけ。
+したがって自作イメージが足すのは次の5つだけ。
 
-```dockerfile
-# ベースは digest 固定。:latest は使わない
-FROM unsloth/unsloth@sha256:f21629b9ae4ed11231768edfaed0f40d41d85d6ea9a71e8096a3d96ea0311772
+| | 内容 | 理由 |
+|---|---|---|
+| 1 | `unidic-lite` を `/opt/venv` に | ⚠️ `--system` を付けると `/usr/bin/python3` 側に入り torch が見えない |
+| 2 | `/usr/local/etc/mecabrc` | イメージの `mecab` がこのパスを要求するが存在しない。実行時は sudo が使えないため build 時に置く |
+| 3 | `git` / `curl` / `ripgrep` | `/workspace/repo` の clone / pull ほか |
+| 4 | Claude Code **2.1.220** | 指定なしだと `latest` になり固定環境の原則から外れる。要 Pro / Max / Team / Enterprise |
+| 5 | `/etc/profile.d/10-day7.sh` と `.claude` の symlink | 下記 |
 
-# --- OS パッケージ（apt には root が必要）----------------------------------
-USER root
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        curl ca-certificates ripgrep \
-    && rm -rf /var/lib/apt/lists/*
+**5 の中身と根拠**
 
-# --- ⚠️ SSH セッション用の PATH -------------------------------------------
-#   Dockerfile の ENV は SSH ログインシェルに継承されない。
-#   これが無いと SSH で入ったとき python も uv も見つからない（T-04 で実証済み）
-RUN printf '%s\n' \
-      'export VIRTUAL_ENV=/opt/venv' \
-      'export PATH=/opt/venv/bin:$HOME/.local/bin:$PATH' \
-      'export UV_LINK_MODE=copy' \
-      'cd /workspace/repo 2>/dev/null || true' \
-      > /etc/profile.d/10-day7.sh \
-    && chmod +x /etc/profile.d/10-day7.sh
+- **SSH セッションは Dockerfile の `ENV` を継承しない。** これが無いと SSH で入ったとき
+  `python` も `uv` も見つからない（T-04 で実際に発生）
+- `profile.d` は**ログインシェルしか読まない**ため、`/etc/bash.bashrc` からも source する
+- `UV_LINK_MODE=copy`: `UV_CACHE_DIR` を Network Volume に置くと `/opt/venv` と別ファイル
+  システムになりハードリンクが張れず警告が出る。これを抑止する
+- `GIT_CONFIG_GLOBAL=/workspace/.gitconfig`: git 設定を volume に逃がす。symlink より単純
+- `.claude` / `.claude.json` の symlink は**ビルド時に張る**。symlink はパス文字列にすぎず
+  ターゲット未存在でも張れるため、実行時に `/workspace` がマウントされれば解決する。
+  ⚠️ Claude Code のインストール**後**に張ること（先に張るとインストーラが失敗する）
 
-USER unsloth
+**⚠️ `/workspace` には書き込まない**
 
-# --- Python 追加パッケージ -------------------------------------------------
-#   ⚠️ --system を付けてはいけない。ベースの torch 等は /opt/venv にある。
-#      VIRTUAL_ENV と PATH が通っているので uv pip install だけでよい。
-ENV VIRTUAL_ENV=/opt/venv
-RUN uv pip install --no-cache unidic-lite
+RunPod が起動時に Network Volume を `/workspace` にマウントするため、ビルド時に書いたものは
+実行時に隠れて到達不能になる（shadowing）。`/workspace` の中身を作る作業（`git clone`、
+`mkdir`）はすべて実行時に行う。Dockerfile が担当するのは `/opt/venv`・`/usr/local/etc`・
+`/etc/profile.d`・`/home/unsloth` といった **`/workspace` の外**だけ。
 
-# --- Claude Code（バージョン固定）------------------------------------------
-#   要 Pro / Max / Team / Enterprise いずれかのアカウント
-RUN curl -fsSL https://claude.ai/install.sh | bash -s <CLAUDE_VERSION>
-ENV PATH="/home/unsloth/.local/bin:${PATH}"
+**その他の補足**
 
-# ENTRYPOINT はベースイメージのものをそのまま使う（sshd と PUBLIC_KEY を処理）
-```
+- **transformers / trl を Day7 のピンに合わせない。** イメージは 4.57.6 / 0.23.1 を積んでおり、これは上流が検証済みの組み合わせ。ノートブックのピン（4.56.2 / 0.22.2）に落とすほうがリスクが高い
 
 **完了条件**
 
-- `<CLAUDE_VERSION>` が実際の値で埋まっている
-- 追加インストール行が T-04 の記録（`day7_install_notes.md`）と一致している
-
-**補足**
-
-- **transformers / trl を Day7 のピンに合わせない。** イメージは 4.57.6 / 0.23.1 を積んでおり、これは上流が検証済みの組み合わせ。ノートブックのピン（4.56.2 / 0.22.2）に落とすほうがリスクが高い
-- Claude Code はバージョンを指定してインストールする。指定なしだと `latest` になり固定環境の原則から外れる
-- Claude Code の設定・認証を volume に逃がす処理（`~/.claude` の symlink）は、イメージの ENTRYPOINT を置き換えずに済ませるため **`/etc/profile.d` かログイン時の一度きりのスクリプト**で行う
-- `UV_LINK_MODE=copy`: `UV_CACHE_DIR` を Network Volume に置くと、`/opt/venv` と別ファイルシステムになりハードリンクが張れず警告が出る。これを抑止する
+- `docker buildx build` が成功する
+- `docker run` して `python -c "import unsloth, vllm, MeCab"` と `claude --version` が通る
 
 ---
 
@@ -438,7 +447,7 @@ docker login
 docker buildx build \
   --platform linux/amd64 \
   --push \
-  -t <dockerhub-user>/day7-grpo:v1 \
+  -t kanedayutaro/day7-grpo:v1 \
   .
 ```
 
@@ -459,19 +468,20 @@ docker buildx build \
 **作業**
 
 1. RunPod で Template を作成
-   - Container Image: `<dockerhub-user>/day7-grpo:v1`
+   - Container Image: `kanedayutaro/day7-grpo:v1`
    - Container Disk: 30GB
    - Volume Mount Path: `/workspace`
    - **Expose TCP Ports: `22`**
    - Container Start Command: 空欄（イメージの ENTRYPOINT を使う）
 2. そのテンプレートで pod を起動（GPU は T-04 と同じもの）
-3. **両方のPCから** SSH 接続
+3. **両方のPCから** SSH 接続。⚠️ ユーザーは `root` ではなく **`unsloth`**
    ```bash
-   ssh root@<pod-ip> -p <mapped-port> -i ~/.ssh/id_ed25519
+   ssh unsloth@<pod-ip> -p <mapped-port> -i ~/.ssh/id_ed25519
    ```
 4. 環境変数が引き継がれているか確認
    ```bash
-   echo $HF_HOME $UV_CACHE_DIR $UNSLOTH_VLLM_STANDBY
+   echo $HF_HOME $UV_CACHE_DIR $UNSLOTH_VLLM_STANDBY $GIT_CONFIG_GLOBAL
+   df -h /workspace     # Network Volume がマウントされているか
    nvidia-smi
    ```
 
@@ -499,7 +509,7 @@ docker buildx build \
 2. 表示された URL をローカルPCのブラウザで開き、認証コードを pod 側に貼り戻す
 3. 認証情報が volume 側に書かれていることを確認
    ```bash
-   ls -la /root/.claude /root/.claude.json   # symlink になっているか
+   ls -la ~/.claude ~/.claude.json   # = /home/unsloth/。symlink になっているか
    ls -la /workspace/.claude/
    ```
 4. `claude doctor` で診断が通ることを確認
@@ -507,7 +517,7 @@ docker buildx build \
 **完了条件**
 
 - pod 上で `claude` が起動し、対話できる
-- `/root/.claude` と `/root/.claude.json` が `/workspace` 配下へのシンボリックリンクになっている
+- `/home/unsloth/.claude` と `/home/unsloth/.claude.json` が `/workspace` 配下へのシンボリックリンクになっている
 
 **補足**
 
@@ -581,7 +591,8 @@ docker buildx build \
 | Network Volume のデータセンターに目的の GPU が無い | ボリュームごと作り直し | T-02 手順0 で先に GPU 空き状況を確認してからボリュームを作る |
 | Pod 作成時に Network Volume のアタッチを忘れる | 後から付けられず Pod 作り直し | T-04 / T-08 の Deploy 時に必ず選択する |
 | **探索 pod で入れたパッケージが stop で消える** | T-04 のやり直し | Container Disk は stop で消える仕様。手順8の記録を `/workspace` に保存してから止める |
-| Claude Code の認証が pod 停止で消える | 毎回ログインし直し | `/root/.claude` `/root/.claude.json` を Network Volume へ symlink（T-05 手順2）。T-11 で検証 |
+| Claude Code の認証が pod 停止で消える | 毎回ログインし直し | `/home/unsloth/.claude` `.claude.json` を Network Volume へ symlink（T-06）。T-11 で検証 |
+| **Network Volume のアタッチ忘れに気づかない** | 永続しないまま作業し、再起動で全消失 | `/workspace` はイメージ由来で必ず存在するためエラーにならない。Pod を作るたび `df -h /workspace` で確認する |
 | ローカルの C: ディスク逼迫 | ビルド失敗 | 現状 140GB 空きで十分。逼迫時は `docker builder prune` → `diskpart` で vhdx 圧縮 |
 | pod の停止忘れ | 課金継続 | 作業終了時は必ず stop。volume 内容は保持される |
 
@@ -603,10 +614,11 @@ docker buildx build \
 
 | 項目 | 値 |
 |---|---|
-| ベースイメージ digest | `unsloth/unsloth@sha256:` _(T-03)_ |
-| Claude Code バージョン | _(T-06)_ |
-| Docker Hub リポジトリ | `<dockerhub-user>/day7-grpo` |
+| ベースイメージ digest | `unsloth/unsloth@sha256:f21629b9ae4ed11231768edfaed0f40d41d85d6ea9a71e8096a3d96ea0311772` |
+| Claude Code バージョン | **2.1.220** |
+| Docker Hub リポジトリ | **`kanedayutaro/day7-grpo`**（public） |
 | イメージタグ | `v1` |
+| コードリポジトリ | <https://github.com/chelsea-crown/llm_basic_runpod> |
 | **Network Volume データセンター** | **EU-RO-1**（ルーマニア） |
 | **Network Volume** | id `7quyajpw95` / name `llm-basic` / **20GB**（約 $1.4/月）。拡張可・縮小不可 |
 | **GPU** | **RTX 4090 (24GB) / Secure Cloud / $0.69/hr** |
@@ -621,12 +633,14 @@ docker buildx build \
 ## 8. 運用手順（T-11 完了後に確定）
 
 ```bash
-# 1. RunPod コンソールでテンプレートから pod を起動
-# 2. どちらかのPCから接続
-ssh root@<pod-ip> -p <port>
+# 1. RunPod コンソールでテンプレートから pod を起動（⚠️ Network Volume をアタッチ）
+# 2. どちらかのPCから接続（⚠️ ユーザーは unsloth）
+runpodctl ssh info <pod-id>
+ssh unsloth@<pod-ip> -p <port>
 
-# 3. 作業（環境変数は自動で設定済み）
-cd /workspace/repo
+# 3. 作業（環境変数は自動で設定済み、カレントは /workspace/repo）
+df -h /workspace     # マウント確認
+git pull
 tmux new -s day7
 python day7_grpo.py
 

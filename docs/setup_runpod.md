@@ -17,16 +17,17 @@
 | GPU | **RTX 4090 (24GB) / Secure Cloud / $0.69/hr** |
 | 探索用テンプレート | id `c7gcg4w7v6` / name `day7-explore` |
 | 探索用 Pod | id `dcje3jfnvkofs3` / name `day7-explore` |
-| ベースイメージ digest | `unsloth/unsloth@sha256:` |
-| torch / CUDA | |
-| vLLM | |
-| transformers | |
-| trl | |
-| unsloth | |
-| Docker Hub ユーザー名 | |
-| イメージ名:タグ | `/day7-grpo:v1` |
-| Claude Code バージョン | |
-| Pod IP / SSH ポート | |
+| ベースイメージ digest | `unsloth/unsloth@sha256:f21629b9ae4ed11231768edfaed0f40d41d85d6ea9a71e8096a3d96ea0311772` |
+| torch / CUDA | 2.10.0+cu128 / CUDA 12.8 |
+| vLLM | 0.16.1.dev0+g89a77b108 |
+| transformers | 4.57.6 |
+| trl | 0.23.1 |
+| unsloth | 2026.5.9 |
+| Docker Hub ユーザー名 | **`kanedayutaro`** |
+| イメージ名:タグ | **`kanedayutaro/day7-grpo:v1`** |
+| Claude Code バージョン | **2.1.220** |
+| Pod IP / SSH ポート | （毎回変わる。`runpodctl ssh info <pod-id>` で取得） |
+| コードリポジトリ | <https://github.com/chelsea-crown/llm_basic_runpod> |
 
 **CLI**: `runpodctl` 2.7.2 → `~/.local/bin/runpodctl.exe` / API キー → `~/.runpod/config.toml`
 **登録済み SSH 鍵**: `yutar@yk`（`~/.ssh/devbox_rsa`）、`runpodctl-ssh-key`（`~/.runpod/ssh/`）
@@ -140,40 +141,44 @@ Network Volume は **拡張はできるが縮小はできない**ため、小さ
 ### 2-2. 作業ディレクトリを用意
 
 ```bash
-mkdir -p /workspace/{repo,hf_cache,uv_cache,outputs}
-cd /workspace/repo
+mkdir -p /workspace/{uv_cache,outputs}
 
-export HF_HOME=/workspace/hf_cache
 export UV_CACHE_DIR=/workspace/uv_cache
+export UV_LINK_MODE=copy          # volume はハードリンクが張れないため
 ```
+
+`repo/` はここでは作らない。次の 2-3 で `git clone` が作る。
+`HF_HOME` もベースイメージが `/workspace/.cache/huggingface` に設定済みなので不要。
 
 - [ ] 実行した
 
 > `/workspace` 以外に置いたものは **Pod を stop した時点で消える**。作業ファイルは必ず `/workspace` 配下に置く。
 
-### 2-3. Day7 のファイルを Pod に送る
+### 2-3. Day7 のファイルを Pod に置く
 
-`runpodctl` は全 Pod にプリインストール済み。SSH がまだ無くても使える。
-
-**ローカルPC側**（[RunPod CLI](https://docs.runpod.io/runpodctl/install-runpodctl) のインストールが必要）
-
-```powershell
-cd "C:\Users\yutar\projects\LLM基礎_演習原版"
-runpodctl send "Matsuo_Lab_LLMbasic_Day7_演習.ipynb"
-```
-
-`8338-galileo-collect-fidel` のようなワンタイムコードが表示される。
+本プロジェクトは GitHub リポジトリ <https://github.com/chelsea-crown/llm_basic_runpod> で管理している。
+Pod 側では **`git clone` する**。public リポジトリなので clone に認証は要らない。
 
 **Pod 側**
 
 ```bash
+# 2-2 の mkdir で空の /workspace/repo が出来ている想定。
+# 中身があると clone に失敗するので、その場合は別名で clone して移す
+git clone https://github.com/chelsea-crown/llm_basic_runpod.git /workspace/repo
 cd /workspace/repo
-runpodctl receive 8338-galileo-collect-fidel
 ```
 
-- [ ] ファイルが `/workspace/repo/` に届いた
+2回目以降（Pod を作り直しても `/workspace` は残るので clone 済みのはず）:
 
-> ローカルに runpodctl を入れたくない場合は、Pod で Jupyter が動いていればブラウザからドラッグ&ドロップでアップロードしてもよい。
+```bash
+cd /workspace/repo && git pull
+```
+
+- [ ] `/workspace/repo/day7_grpo.py` が存在する
+
+> ⚠️ **Pod から push するには認証が必要**（clone と違い匿名では通らない）。方法は付録F。
+>
+> 単発のファイル転送だけしたい場合は `runpodctl send` / `receive` も使える（全 Pod にプリインストール済み、SSH 不要）。ローカルで `runpodctl send <file>` を実行するとワンタイムコードが出るので、Pod で `runpodctl receive <code>` する。
 
 ### 2-4. ✍️ ベースイメージに入っているバージョンを確認
 
@@ -272,53 +277,93 @@ Network Volume の中身は残る。GPU 課金はここで止まる。
 
 所要 1時間 / 費用 $0（ローカル作業）
 
-### 3-1. ✍️ ベースイメージの digest を取得
+### 3-1. ✅ ベースイメージの digest — 取得済み
 
-ローカルPCで Docker Desktop を起動してから:
+```
+unsloth/unsloth@sha256:f21629b9ae4ed11231768edfaed0f40d41d85d6ea9a71e8096a3d96ea0311772
+```
+
+再取得したい場合（**Docker Desktop の起動は不要**、レジストリに直接問い合わせる）:
 
 ```powershell
 docker buildx imagetools inspect unsloth/unsloth:latest
 ```
 
-- [ ] 出力の `Digest: sha256:...` を記録欄に書いた
-
 `:latest` のままだと上流の更新でビルド結果が変わる。digest 固定が「同じ環境」を保証する唯一の手段。
 
-### 3-2. ✍️ Claude Code のバージョンを決める
+### 3-2. ✅ Claude Code のバージョン — **2.1.220**
 
 ```powershell
 claude --version
 ```
 
-- [ ] 表示されたバージョン（例 `2.1.211`）を記録欄に書いた
+上げる場合は `docker/Dockerfile` の `bash -s 2.1.220` を書き換え、タグを `:v2` にして作り直す。
 
-### 3-3. ファイルを作成
+### 3-3. ✅ ファイルは作成済み — [`docker/Dockerfile`](../docker/Dockerfile)
 
-`docker/entrypoint.sh` と `docker/Dockerfile` を作る。中身は `make_environment.md` の **T-05 / T-06** に雛形がある。
+`entrypoint.sh` は**不要**。ベースイメージの ENTRYPOINT が sshd 起動と `PUBLIC_KEY` の展開を
+既に行っている（探索時に判明。`make_environment.md` の T-05 は破棄）。
 
-埋める箇所:
+Dockerfile が足すのは次の5つだけ。
 
-- [ ] `Dockerfile` の `<DIGEST>` ← 3-1 の値
-- [ ] `Dockerfile` の `<CLAUDE_VERSION>` ← 3-2 の値
-- [ ] `Dockerfile` の追加インストール行 ← 2-8 の `day7_install_notes.md` の内容
+| | 内容 |
+|---|---|
+| 1 | `unidic-lite`（`/opt/venv` に。⚠️ `--system` は付けない） |
+| 2 | `/usr/local/etc/mecabrc`（辞書を指す設定。実行時は sudo が使えないため build 時に） |
+| 3 | `git` / `curl` / `ripgrep` |
+| 4 | Claude Code 2.1.220 |
+| 5 | `/etc/profile.d/10-day7.sh`（SSH セッション用の環境変数）と `.claude` の symlink |
 
 ### 3-4. Docker Hub にリポジトリを作成
 
-- [ ] [hub.docker.com](https://hub.docker.com/) で `day7-grpo` を **Public** で作成
-- [ ] ✍️ ユーザー名を記録欄に書いた
+- [ ] [hub.docker.com](https://hub.docker.com/) で `kanedayutaro/day7-grpo` を **Public** で作成
 
 Public にする理由: ストレージ無制限・転送無料。Private だと無料枠が 500MB しかなく 10GB のイメージを置けない。
+
+> push 時に自動作成もされるが、その場合の公開設定は明示されないため、先に Public で作っておくほうが確実。
 
 ### 3-5. ビルドと push
 
 ```powershell
-cd "C:\Users\yutar\projects\LLM基礎_演習原版\docker"
+cd "C:\Users\yutar\projects\llm_basic_runpod\docker"
 docker login
 
-docker buildx build --platform linux/amd64 --push -t <user>/day7-grpo:v1 .
+docker buildx build --platform linux/amd64 --push -t kanedayutaro/day7-grpo:v1 .
 ```
 
-- [ ] Docker Hub 上に `day7-grpo:v1` が表示された
+- [x] ✅ **2026-07-26 完了**。`kanedayutaro/day7-grpo:v1` を push 済み
+
+```
+index digest sha256:e09130d526159b7d099b66e23388cf7ab3a5ee4b0a90105fd27e473e9da826a7
+linux/amd64  sha256:297b9ca4f7de4f043f4ef57eca24b932cab5bf291b6065c4a702e0c8bd21212e
+```
+
+所要時間の実測: ベース pull **17分**（13.03GB のレイヤー1枚を含む。docs の旧記述「10GB」は
+過小で、実際は圧縮で約 14GB・展開後 43.6GB）、自作レイヤー 約70秒、**push 17分**。
+
+> ⚠️ **push は「差分だけ」にならなかった。** buildkit はクロスリポジトリ・マウントの
+> トークンを取りにいくが、実際には全レイヤーをアップロードした。`:v2` を出すときは
+> ベース分が既に自分のリポジトリにあるため、そこで初めて短くなるはず。
+
+### 3-6. ⚠️ RunPod に上げる前にローカルで検証する
+
+Pod を起動すると課金が始まる。**GPU が要らない確認はローカルで全部済ませられる。**
+
+```powershell
+docker run --rm --entrypoint bash kanedayutaro/day7-grpo:v1 -lc `
+  'id; claude --version; which python uv git rg; cat /usr/local/etc/mecabrc; ls -la ~/.claude*'
+```
+
+- [x] 実行ユーザーが `uid=1001(unsloth)` / `HOME=/home/unsloth`
+- [x] `claude --version` が `2.1.220`
+- [x] `which python` が `/opt/venv/bin/python`（システム側ではない）
+- [x] `~/.claude` と `~/.claude.json` が `/workspace/` への symlink
+- [x] ログインシェル（`-l`）で `VIRTUAL_ENV` / `UV_CACHE_DIR` / `GIT_CONFIG_GLOBAL` が入る
+- [x] `score_tanka()` の自己テストが **5.0** を返す
+
+> **`MECABRC` の実行時設定は不要になった。** イメージに焼いた `/usr/local/etc/mecabrc` だけで
+> `MeCab.Tagger()` が解決する。`day7_grpo.py` の `_ensure_mecabrc()` は
+> `/usr/local/etc/mecabrc` があれば何もしないので、そのままで整合する。
 
 ベース 10GB の pull は初回のみ。push されるのは自作レイヤー（数百MB）だけなので数分で終わる。
 
@@ -332,7 +377,7 @@ docker system prune -a     # 未使用イメージも削除
 
 C ドライブの空き容量まで戻したい場合は、Docker Desktop 終了 → `wsl --shutdown` → `diskpart` で `C:\Users\yutar\AppData\Local\Docker\wsl\disk\docker_data.vhdx` を `compact vdisk`。
 
-### 3-6. Docker Hub トークンを RunPod に登録
+### 3-7. Docker Hub トークンを RunPod に登録
 
 - [ ] Docker Hub で Access Token を発行
 - [ ] RunPod の **Settings → Container Registry Auth** に登録
@@ -348,11 +393,14 @@ C ドライブの空き容量まで戻したい場合は、Docker Desktop 終了
 ### 4-1. カスタムテンプレートを作成
 
 - [ ] **Templates → New Template**
-- [ ] Container Image: `<user>/day7-grpo:v1`
+- [ ] Container Image: **`kanedayutaro/day7-grpo:v1`**
 - [ ] Container Disk: 30 GB
-- [ ] Volume Mount Path: `/workspace`
+- [ ] **Volume Mount Path: `/workspace`** ← Network Volume をここにマウントする指定
 - [ ] ⚠️ **Expose TCP Ports: `22`**
 - [ ] Container Start Command: **空欄**（イメージの ENTRYPOINT を使う）
+
+> Start Command は空欄にする。イメージが `ENTRYPOINT` を持つ場合、ここに書いた内容は
+> その**引数として渡るだけ**で、独立したコマンドとしては実行されない（探索時に実証済み）。
 
 ### 4-2. Pod を起動
 
@@ -363,43 +411,69 @@ C ドライブの空き容量まで戻したい場合は、Docker Desktop 終了
 
 ### 4-3. 2台から SSH 接続
 
+⚠️ **ユーザーは `root` ではなく `unsloth`。** イメージの `USER` が `unsloth:runtimeusers`（uid 1001）
+のため。`root@` で繋ぐと sshd は応答するのに `Permission denied (publickey)` で弾かれる
+（探索時に最も時間を溶かした箇所。付録C 参照）。
+
 **PC-A**
 
 ```powershell
-ssh root@<pod-ip> -p <port> -i "$env:USERPROFILE\.ssh\devbox_rsa"
+runpodctl ssh info <pod-id>      # 毎回 ip と port を取り直す
+ssh unsloth@<pod-ip> -p <port> -i "$env:USERPROFILE\.runpod\ssh\runpodctl-ssh-key"
 ```
 
 **PC-B**（鍵を Settings に追加済みであること）
 
 ```bash
-ssh root@<pod-ip> -p <port> -i ~/.ssh/id_ed25519
+ssh unsloth@<pod-ip> -p <port> -i ~/.ssh/id_ed25519
 ```
 
 - [ ] PC-A から接続できた
 - [ ] PC-B から接続できた
+
+> ⚠️ **ポートはコンテナ再起動で変わる**（Pod を作り直さなくても）。`~/.ssh/config` に固定で
+> 書く運用は成立しない。毎回 `runpodctl ssh info` で取得すること。
 
 ### 4-4. 環境変数の引き継ぎを確認
 
 ログイン直後のシェルで:
 
 ```bash
-echo "HF_HOME=$HF_HOME"
-echo "UV_CACHE_DIR=$UV_CACHE_DIR"
-echo "UNSLOTH_VLLM_STANDBY=$UNSLOTH_VLLM_STANDBY"
+echo "HF_HOME=$HF_HOME"                             # /workspace/.cache/huggingface
+echo "UV_CACHE_DIR=$UV_CACHE_DIR"                   # /workspace/uv_cache
+echo "UNSLOTH_VLLM_STANDBY=$UNSLOTH_VLLM_STANDBY"   # 1
+echo "GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL"         # /workspace/.gitconfig
+which python uv claude git
 nvidia-smi
 ```
 
-- [ ] 3つとも値が入っている
+- [ ] 4つとも値が入っている
+- [ ] `python` が `/opt/venv/bin/python` を指している
 - [ ] `nvidia-smi` が GPU を表示する
 
-> 空だった場合は `entrypoint.sh` の `/etc/profile.d` 書き出し処理が効いていない。**SSH セッションは Dockerfile の `ENV` を継承しない**ため、この処理が無いと「Web Terminal では動くのに SSH だと動かない」状態になる。
+### 4-5. ⚠️ Network Volume が本当にマウントされているか確認
+
+```bash
+df -h /workspace
+```
+
+- [ ] `mfs#euro-*.runpod.net:9421` のような**ネットワークFS**が表示される
+
+> ⚠️ **アタッチを忘れてもエラーにならない。** `/workspace` はベースイメージ由来で必ず存在する
+> ため、Volume 未アタッチでも普通に読み書きできてしまう。ただしそれは Container Disk 上の
+> `/workspace` なので、**コンテナ再起動で全部消える**。「動いているのに永続しない」という
+> 最も気づきにくい壊れ方なので、Pod を作るたびにこの確認を行う。
+>
+> `overlay` や `/dev/...` が表示されたら付け忘れ。Pod を作り直すしかない。
+
+> 空だった場合は `docker/Dockerfile` が置く `/etc/profile.d/10-day7.sh` が効いていない。**SSH セッションは Dockerfile の `ENV` を継承しない**ため、この処理が無いと「Web Terminal では動くのに SSH だと動かない」状態になる。
 
 **SSH が通らないときの切り分け順**
 
 ```bash
 # Web Terminal から確認する
 echo $PUBLIC_KEY              # 空なら RunPod への鍵登録を確認
-cat /root/.ssh/authorized_keys # 空なら entrypoint の展開処理を確認
+cat ~/.ssh/authorized_keys     # = /home/unsloth/.ssh/。空ならイメージの entrypoint を確認
 service ssh status             # 落ちていれば sshd の起動を確認
 ```
 
@@ -427,15 +501,20 @@ Pro / Max / Team / Enterprise いずれかのアカウントが必要（無料�
 ### 5-2. 永続化されているか確認
 
 ```bash
-ls -la /root/.claude /root/.claude.json
+ls -la ~/.claude ~/.claude.json      # = /home/unsloth/（root ではない）
 ls -la /workspace/.claude/
 claude doctor
 ```
 
-- [ ] `/root/.claude` と `/root/.claude.json` が `/workspace` 配下への **symlink** になっている
+- [ ] `/home/unsloth/.claude` → `/workspace/.claude` の **symlink** になっている
+- [ ] `/home/unsloth/.claude.json` → `/workspace/.claude.json` の **symlink** になっている
 - [ ] `claude doctor` が正常
 
-これにより Pod を作り直しても再ログインが不要になる。実証は Part 6 で行う。
+symlink はイメージに焼いてあるので張り直す必要はない。実体が Network Volume 側にあるため、
+Pod を作り直しても再ログインが不要になる。実証は Part 6 で行う。
+
+> symlink 自体は Container Disk 上のファイルだが、**ビルド時に作ってあるので再起動しても復活する**
+> （コンテナ再起動 = イメージの状態に戻る）。消えるのは実行時に作ったものだけ。
 
 ---
 
@@ -477,31 +556,52 @@ tmux の操作: detach は `Ctrl-b` → `d`、再接続は `tmux attach -t day7`
 # 付録A. 日常運用
 
 ```bash
-# 1. RunPod コンソールでテンプレートから Pod を起動（Network Volume をアタッチ）
-# 2. どちらかのPCから接続
-ssh root@<pod-ip> -p <port> -i ~/.ssh/devbox_rsa
+# 1. RunPod コンソールでテンプレートから Pod を起動（⚠️ Network Volume をアタッチ）
+# 2. 接続先を取得して、どちらかのPCから接続（⚠️ ユーザーは unsloth）
+runpodctl ssh info <pod-id>
+ssh unsloth@<pod-ip> -p <port> -i ~/.runpod/ssh/runpodctl-ssh-key
 
-# 3. 作業（環境変数は設定済み、カレントは /workspace/repo）
+# 3. マウント確認（付け忘れると永続しない）
+df -h /workspace
+
+# 4. 作業（環境変数は設定済み、カレントは /workspace/repo）
+git pull
 tmux new -s day7
 python day7_grpo.py
 
-# 4. Claude Code
+# 5. Claude Code
 claude
 
 # 5. 終了時は必ず Pod を Stop
 ```
 
-**ファイルのやり取り**
+**コードの同期（git 経由）**
 
-```powershell
-# ローカル → Pod
-scp -P <port> -i "$env:USERPROFILE\.ssh\devbox_rsa" .\file.py root@<pod-ip>:/workspace/repo/
+`/workspace/repo` は GitHub リポジトリの clone。2台のPCと Pod の3者はこれで同期する。
 
-# Pod → ローカル
-scp -P <port> -i "$env:USERPROFILE\.ssh\devbox_rsa" root@<pod-ip>:/workspace/outputs/train.log .
+```bash
+# Pod 側 — ローカルの変更を取り込む
+cd /workspace/repo && git pull
+
+# Pod 側 — Pod で編集したものを戻す（認証は付録F）
+git add -A && git commit -m "..." && git push
 ```
 
-2台で編集するなら、`/workspace/repo` を git リポジトリにして GitHub 経由で同期するのが最も楽（本プロジェクトは現状 git 管理外）。
+**成果物の取り出し（git 管理外のもの）**
+
+`outputs/` は `.gitignore` で除外しているため git では運べない。scp を使う。
+
+```powershell
+# Pod → ローカル
+scp -P <port> -i "$env:USERPROFILE\.runpod\ssh\runpodctl-ssh-key" `
+    unsloth@<pod-ip>:/workspace/outputs/train.log .
+
+# ローカル → Pod
+scp -P <port> -i "$env:USERPROFILE\.runpod\ssh\runpodctl-ssh-key" `
+    .\file.py unsloth@<pod-ip>:/workspace/repo/
+```
+
+⚠️ ポートは**コンテナ再起動で変わる**。毎回 `runpodctl ssh info <pod-id>` で取り直すこと。
 
 ---
 
@@ -529,7 +629,9 @@ scp -P <port> -i "$env:USERPROFILE\.ssh\devbox_rsa" root@<pod-ip>:/workspace/out
 | SSH は通るが `Permission denied` | 鍵未登録 / `authorized_keys` 未展開 | Settings の鍵登録、`echo $PUBLIC_KEY` |
 | **CLI で作った Pod が `Permission denied (publickey)`** | `pod create --docker-args` 経由だと `$PUBLIC_KEY` がホスト側で空に展開され、`authorized_keys` が空になる。sshd は起動するので接続自体はできてしまい原因が見えにくい | `template create --docker-start-cmd`（配列形式）を使う。付録E-4 参照 |
 | Pod が動いているか CLI で判断できない | `uptimeSeconds` は常に空欄で返る | コンソールの Logs を見る。CLI にログ取得コマンドは無い |
-| SSH だと `HF_HOME` が空 | `ENV` は SSH セッションに継承されない | `entrypoint.sh` の `/etc/profile.d` 処理 |
+| **SSH が `Permission denied (publickey)`** | **`root@` で繋いでいる**。イメージの実行ユーザーは `unsloth` | `ssh unsloth@<ip>` にする。sshd は応答するので原因が見えにくい |
+| SSH だと `HF_HOME` が空 | `ENV` は SSH セッションに継承されない | Dockerfile が置く `/etc/profile.d/10-day7.sh` を確認 |
+| 再起動したら `/workspace` が空 | Network Volume 未アタッチ。Container Disk 上の `/workspace` に書いていた | `df -h /workspace` で確認。Pod 作り直し |
 | モデルを毎回ダウンロードする | `HF_HOME` が volume を向いていない | 上と同じ |
 | Pod 起動が `429` で失敗 | Docker Hub の匿名 pull 制限 | Settings → Container Registry Auth にトークン登録 |
 | stop したら入れたパッケージが消えた | Container Disk は stop で消える | イメージに焼く。それが Part 3 の目的 |
@@ -578,31 +680,31 @@ runpodctl network-volume list
 
 非対応のデータセンターを指定すると、エラーに**対応DCの一覧が列挙される**。最新の対応状況はこれで確認できる。
 
-### E-4. ⚠️ テンプレートの作成 — ここが最重要
+### E-4. テンプレートの作成
 
 ```powershell
-$script = 'set -f && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server tmux && mkdir -p /run/sshd /root/.ssh && chmod 700 /root/.ssh && IFS= && echo $PUBLIC_KEY > /root/.ssh/authorized_keys && chmod 600 /root/.ssh/authorized_keys && service ssh start && sleep infinity'
-
-runpodctl template create --name day7-explore `
-  --image unsloth/unsloth:latest `
+runpodctl template create --name day7-grpo `
+  --image kanedayutaro/day7-grpo:v1 `
   --ports 22/tcp `
   --container-disk-in-gb 30 `
-  --volume-mount-path /workspace `
-  --docker-start-cmd "bash,-c,$script"
+  --volume-mount-path /workspace
 ```
 
-> ⚠️ **`pod create --docker-args` を使ってはいけない。**
+> ⚠️ **start command は指定しない。**
 >
-> `--docker-args` はシェル文字列として扱われ、途中で `$PUBLIC_KEY` がホスト側で空文字に展開される。
-> 結果、**sshd は起動するが `authorized_keys` が空**になり、`Permission denied (publickey)` で入れなくなる。
-> 症状が「接続はできるが鍵が拒否される」なので原因が分かりにくい。
+> 探索時、SSH が `Permission denied (publickey)` になった原因を「`--docker-args` 経由で
+> `$PUBLIC_KEY` がホスト側で空に展開されたため」と推測し、`--docker-start-cmd`（配列形式）に
+> 変えて Pod を作り直したが、**症状は変わらなかった**。
 >
-> **`template create --docker-start-cmd`（カンマ区切りの配列形式）を使う。** 配列要素として渡るため
-> `$PUBLIC_KEY` はコンテナ内の bash まで展開されずに届く。
-
-> ⚠️ **start command に二重引用符を使わない。** PowerShell → runpodctl → API と多層を経由するため
-> 引用符が壊れやすい。`IFS=` を設定してから `echo $PUBLIC_KEY`（引用符なし）とすることで、
-> 単語分割を無効化しつつ鍵の改行（複数鍵の区切り）を保持できる。`set -f` はグロブ展開の抑止。
+> **真の原因は `root@` で接続していたこと**（イメージの実行ユーザーは `unsloth`）。
+>
+> さらに判明したのは、**start command はそもそも実行されていなかった**という事実。
+> イメージが `ENTRYPOINT` を定義している場合、start command はその**引数として渡るだけ**である。
+> sshd が動いていたのはイメージの entrypoint が立てていたからで、`PUBLIC_KEY` の展開も
+> イメージ側が正しく行っていた。こちらで何もする必要が無かった。
+>
+> **教訓**: カスタムイメージを使う前に `docker buildx imagetools inspect` で
+> **ENTRYPOINT と User を確認する**。先にやっていれば Pod の作り直し（約15分・$0.15）は不要だった。
 
 ### E-5. Pod の作成
 
@@ -626,7 +728,7 @@ runpodctl pod create --name day7-explore `
 
 ```powershell
 runpodctl ssh info <pod-id>       # ip と port を取得
-ssh -i "$env:USERPROFILE\.runpod\ssh\runpodctl-ssh-key" -p <port> root@<ip>
+ssh -i "$env:USERPROFILE\.runpod\ssh\runpodctl-ssh-key" -p <port> unsloth@<ip>
 
 runpodctl pod stop   <pod-id>     # 課金停止（Container Disk の内容は消える）
 runpodctl pod delete <pod-id>     # 削除
@@ -641,6 +743,62 @@ Pod を全て止めると Network Volume 分（20GB なら約 $0.002/hr）だけ
 - `uptimeSeconds` は CLI では常に空欄で返る。**Pod が動いているかの判断材料に使えない**
 - CLI に**ログ取得コマンドは無い**。コンテナの起動失敗を調べるには RunPod コンソールの Logs を見る
 - `pod update` では start command や docker args を変更できない。直すには Pod を作り直す
+
+---
+
+# 付録F. Pod からの git push（認証）
+
+clone は public なので認証不要だが、**push には認証が要る**。
+
+⚠️ **`~/.gitconfig` と認証情報は Container Disk（`/home/unsloth/`）に置くと消える。**
+§8-2 のとおり Pod を stop しなくても、コンテナ再起動だけで消える。
+Claude Code の認証と同じ理由で、**`/workspace` に置いて symlink を張る**。
+
+### F-1. Personal Access Token を使う（簡単）
+
+GitHub で fine-grained PAT を発行（`Contents: Read and write`、対象リポジトリのみ）してから Pod で:
+
+```bash
+git config --global credential.helper 'store --file=/workspace/.git-credentials'
+git config --global user.name  "kaneda yutaro"
+git config --global user.email "kanedayutaro@gmail.com"
+
+# 初回の push でユーザー名と PAT を聞かれる。以降は保存される
+cd /workspace/repo && git push
+```
+
+> ⚠️ `/workspace/.git-credentials` は**平文**でトークンを保持する。`chmod 600` を付け、
+> 有効期限を短めに設定し、Pod と Volume を破棄する際はトークンも revoke すること。
+
+### F-2. SSH deploy key を使う（推奨）
+
+トークンを平文で置きたくない場合。鍵を `/workspace` 側に生成する。
+
+```bash
+ssh-keygen -t ed25519 -f /workspace/.ssh/github -N "" -C "runpod-day7"
+cat /workspace/.ssh/github.pub
+```
+
+出力を GitHub リポジトリの **Settings → Deploy keys** に *Allow write access* で登録し、Pod 側で:
+
+```bash
+git -C /workspace/repo remote set-url origin git@github.com:chelsea-crown/llm_basic_runpod.git
+git config --global core.sshCommand "ssh -i /workspace/.ssh/github -o IdentitiesOnly=yes"
+```
+
+deploy key は**そのリポジトリだけ**に権限が限定されるため、アカウント全体を握る PAT より安全。
+
+### F-3. `~/.gitconfig` の永続化
+
+上記の `git config --global` は `/home/unsloth/.gitconfig` に書かれるため、そのままでは消える。
+
+```bash
+mv /home/unsloth/.gitconfig /workspace/.gitconfig 2>/dev/null || true
+ln -sfn /workspace/.gitconfig /home/unsloth/.gitconfig
+```
+
+この symlink は Claude Code の `.claude` / `.claude.json` と同じ扱いなので、
+**自作イメージのログイン時スクリプト（T-06）でまとめて張る**のが正しい形。
 
 ---
 
