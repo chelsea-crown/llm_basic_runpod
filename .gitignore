@@ -10,6 +10,9 @@ outputs/
 *.bin
 *.gguf
 
+# Day8 のローカル作業ディレクトリ（データセット・学習済みアダプタ・推論結果）
+Matsuo_Lab_LLMbasic_Day8/
+
 # キャッシュ
 __pycache__/
 *.py[cod]
