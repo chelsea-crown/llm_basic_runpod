@@ -39,9 +39,17 @@ RUN mkdir -p /usr/local/etc \
 #   Dockerfile の ENV は docker run のプロセスにしか効かず、SSH でログインした
 #   シェルには継承されない。これが無いと SSH で入ったとき python も uv も
 #   見つからない（探索時に実際に発生した）。
+#
+#   ⚠️ ベースイメージが ENV で設定している値も、ここで再掲する必要がある。
+#      「イメージが設定済みだから不要」は誤り。ENV は SSH セッションに届かない。
+#      特に HF_HOME が空だと ~/.cache/huggingface（= Container Disk）が使われ、
+#      Network Volume 上のモデルキャッシュが効かず毎回再ダウンロードになる。
 RUN printf '%s\n' \
       'export VIRTUAL_ENV=/opt/venv' \
       'export PATH=/opt/venv/bin:$HOME/.local/bin:$PATH' \
+      'export HF_HOME=/workspace/.cache/huggingface' \
+      'export HF_HUB_ENABLE_HF_TRANSFER=1' \
+      'export UNSLOTH_VLLM_STANDBY=1' \
       'export UV_CACHE_DIR=/workspace/uv_cache' \
       'export UV_LINK_MODE=copy' \
       'export GIT_CONFIG_GLOBAL=/workspace/.gitconfig' \
