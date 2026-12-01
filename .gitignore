@@ -28,3 +28,13 @@ Thumbs.db
 .vscode/
 .idea/
 .claude/settings.local.json
+
+# データセット（大容量のため管理しない）
+*.h5
+*.npy
+
+# 講義資料・配布物（再配布を避けるため管理しない）
+*.pdf
+*.docx
+*.zip
+*_files/
