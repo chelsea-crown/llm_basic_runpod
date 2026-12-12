@@ -9,6 +9,9 @@ outputs/
 *.safetensors
 *.bin
 *.gguf
+*.pt
+*.pth
+*.tar
 
 # Day8 のローカル作業ディレクトリ（データセット・学習済みアダプタ・推論結果）
 Matsuo_Lab_LLMbasic_Day8/
@@ -38,3 +41,4 @@ Thumbs.db
 *.docx
 *.zip
 *_files/
+submission_tool/
